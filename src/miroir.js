@@ -59,7 +59,8 @@ const st = {
   serial: null, androidUnauth: false, mirrorPid: null, mirrorStart: 0, mirrorRetries: 0, recPid: null, recFile: null, finalFile: null, recStart: 0,
   micPid: null, micFile: null, micStart: 0, micName: null, micLost: false, micLog: null, recTimes: null, watchPid: null, merges: [],
   awakePid: null,
-  ios: false, iosViewPid: null, iosRec: false, iosRecPid: null, iosTmp: null, iosFinal: null, iosLog: null, iosStart: 0,
+  ios: false, iosViewPid: null, iosRec: false, iosRecPid: null, iosTmp: null, iosLog: null, iosStart: 0,
+  iosTs: null, iosMicFile: null, iosMicLog: null, iosTimes: null, iosMicPid: null, iosWatchPid: null, iosMicStart: 0,
 }
 
 // ---------- Android ----------
@@ -245,6 +246,9 @@ const WATCH_PL = 'my ($mp4,$m4a,$out)=@ARGV; my ($r,$m); my $end=time+40; ' +
   'if ($r or $m) { open(O,">",$out.".tmp"); printf O "rec %.3f\nmic %.3f\n",$r||0,$m||0; close O; rename($out.".tmp",$out) } ' +
   'select(undef,undef,undef,0.03) }'
 const hasFfmpeg = () => !!sh('command -v ffmpeg')
+// Enregistreur natif (micrec) en priorité : ffmpeg/avfoundation perdait ~13 % des échantillons (micro-coupures). ffmpeg reste le repli.
+const micRecCmd = (name, file) => MICREC ? `${q(MICREC)} ${q(name)} ${q(file)} ${MIC_MAX_SEC}`
+  : `ffmpeg -nostdin -loglevel error -f avfoundation -i ${q(':' + name)} -t ${MIC_MAX_SEC} -ac 1 -c:a aac ${q(file)}`
 const MICREC = RES && fileOk(RES + '/micrec') && sh(`[ -x ${q(RES + '/micrec')} ] && echo 1`) ? RES + '/micrec' : null
 
 // Micros détectés par ffmpeg (noms exacts), jamais d'exception : liste vide si ffmpeg est absent
@@ -288,10 +292,7 @@ function androidVideoToggle() {
     st.micName = mic.name
     st.micFile = `${MIC_DIR}/micro_${ts}.m4a`
     st.micLog = `${MIC_DIR}/micro_${ts}.log`
-    // Enregistreur natif (micrec) en priorité : ffmpeg/avfoundation perdait ~13 % des échantillons (micro-coupures). ffmpeg reste le repli.
-    const rec = MICREC ? `${q(MICREC)} ${q(mic.name)} ${q(st.micFile)} ${MIC_MAX_SEC}`
-      : `ffmpeg -nostdin -loglevel error -f avfoundation -i ${q(':' + mic.name)} -t ${MIC_MAX_SEC} -ac 1 -c:a aac ${q(st.micFile)}`
-    cmds.push(`umask 077; ${rec} >/dev/null 2>${q(st.micLog)} & F=$!; echo $F
+    cmds.push(`umask 077; ${micRecCmd(mic.name, st.micFile)} >/dev/null 2>${q(st.micLog)} & F=$!; echo $F
 ${micWatchdog(APP_PID)}`)
   } else if (mic.name || mic.missing) note = MIC_UNAVAILABLE
   const hasMic = cmds.length > 0
@@ -356,9 +357,11 @@ function deliverNow(src, dst) {
 // m4a et journal gardés dans le cache) | fail (rien n'a pu être livré, tout reste dans le cache).
 // Premier essai : amix ; second essai (filtre plus simple) : voix seule réencodée, sans amix ni recalage. Le stderr de ffmpeg est
 // gardé dans fusion_<date>.log, supprimé en cas de succès.
-function startMerge(video, final, m4a, offset, ts) {
+function startMerge(video, final, m4a, offset, ts, opts) {
+  opts = opts || {}
   const probe = (f, args) => sh(`ffprobe -v error ${args} -of csv=p=0 ${q(f)}`) || ''
-  const hasPhone = probe(video, '-select_streams a -show_entries stream=index') !== ''
+  // opts.voiceOnly (iPhone) : la piste audio de la vidéo est ignorée, seule la voix du Mac est gardée
+  const hasPhone = !opts.voiceOnly && probe(video, '-select_streams a -show_entries stream=index') !== ''
   const align = offset >= 0 ? `adelay=${Math.round(offset * 1000)}:all=1` : `atrim=start=${(-offset).toFixed(3)},asetpts=PTS-STARTPTS`
   // GAINDB : gain mesuré sur la voix (voir G ci-dessous), remplacé dans le shell. Le limiteur évite toute saturation.
   const micF = `[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=GAINDB,alimiter=limit=0.89,${align}[m]`
@@ -389,7 +392,7 @@ function startMerge(video, final, m4a, offset, ts) {
       else
         rm -f "$T"; if dl "$V" "$F"; then rm -f "$V"; echo novoice >"$R"; else echo "fail$(pf)" >"$R"; fi
       fi ) >/dev/null 2>&1 &`)
-  st.merges.push({ res, t0: now(), video, m4a, log, tmp, final })
+  st.merges.push({ res, t0: now(), video, m4a, log, tmp, final, label: opts.label || 'Android' })
   return hasPhone
 }
 
@@ -405,7 +408,7 @@ function mergePoll() {
     ding()
     const part = / partial/.test(r) ? `\nAttention : un fichier partiel a pu être créé dans le dossier de sortie (${m.final}), il n'est pas supprimé par l'app.` : ''
     const k = r.split(' ')[0]
-    if (k === 'ok') setStatus('✅ Vidéo Android enregistrée avec le son du micro')
+    if (k === 'ok') setStatus(`✅ Vidéo ${m.label} enregistrée avec le son du micro`)
     else if (k === 'novoice') setStatus(`⚠️ Vidéo enregistrée sans la voix (fusion impossible)\nVoix gardée 7 jours : ${m.m4a}\nJournal : ${m.log}`)
     else if (k === 'deliverfail') setStatus(`❌ Livraison impossible dans le dossier de sortie (fichier existant, lecture seule, disque plein…)\nVidéo fusionnée gardée 24 h dans ${m.tmp}\nVidéo sans voix (24 h) : ${m.video}\nVoix gardée 7 jours : ${m.m4a}${part}`)
     else setStatus(`❌ Livraison de la vidéo impossible : fichiers gardés dans ${MIC_DIR} (vidéos 24 h, voix 7 jours)\nJournal : ${m.log}${part}`)
@@ -512,38 +515,88 @@ function iosVideoToggle() {
   if (!IOSCAP) return IOS_MISSING
   if (!safeDir(IOS_DIR)) return '❌ Impossible de préparer le dossier de cache iPhone'
   const ts = stamp()
+  st.iosTs = ts
   st.iosTmp = `${IOS_DIR}/iPhone_${ts}.mov`
-  st.iosFinal = `${OUT}/iPhone_${ts}.mov`
   st.iosLog = `${IOS_DIR}/iPhone_${ts}.log`
-  st.iosRecPid = sh(`umask 077; ${q(IOSCAP)} record ${q(st.iosTmp)} 10800 >/dev/null 2>${q(st.iosLog)} & echo $!`)
-  // L'enregistrement démarre en moins de 2 s ; s'il s'arrête aussitôt (iPhone verrouillé, autorisation refusée), on le dit
+  st.iosMicFile = null; st.iosMicLog = null; st.iosTimes = null; st.iosMicPid = null; st.iosWatchPid = null
+  // Le son de l'iPhone vidéo vient du micro du Mac (comme pour Android), fusionné après coup avec la vidéo
+  const mic = micChoice(detectMics())
+  let note = ''
+  const cmds = []
+  if (mic.name && isPid(APP_PID) && safeDir(MIC_DIR)) {
+    st.iosMicFile = `${MIC_DIR}/micro_${ts}.m4a`
+    st.iosMicLog = `${MIC_DIR}/micro_${ts}.log`
+    st.iosTimes = `${MIC_DIR}/temps_${ts}.txt`
+    cmds.push(`umask 077; ${micRecCmd(mic.name, st.iosMicFile)} >/dev/null 2>${q(st.iosMicLog)} & F=$!; echo $F
+${micWatchdog(APP_PID)}`)
+  } else if (mic.name || mic.missing) note = MIC_UNAVAILABLE
+  const hasMic = cmds.length > 0
+  cmds.push(`umask 077; ${q(IOSCAP)} record ${q(st.iosTmp)} 10800 >/dev/null 2>${q(st.iosLog)} & echo $!`)
+  if (hasMic) cmds.push(`perl -MTime::HiRes=time -e ${q(WATCH_PL)} ${q(st.iosTmp)} ${q(st.iosMicFile)} ${q(st.iosTimes)} >/dev/null 2>&1 & echo $!`)
+  st.iosMicStart = now()
+  const pids = (sh(cmds.join('\n')) || '').split('\n').map((l) => l.trim()).filter(isPid)
+  st.iosStart = now()
+  if (hasMic) { st.iosMicPid = pids[0] || null; st.iosRecPid = pids[1] || null; st.iosWatchPid = pids[2] || null } else st.iosRecPid = pids[0] || null
+  // La capture démarre en quelques secondes ; si ioscap s'arrête aussitôt (iPhone verrouillé, autorisation refusée), on le dit
   delay(2)
   if (!isPid(st.iosRecPid) || !alive(st.iosRecPid)) {
-    const msg = (sh(`cat ${q(st.iosLog)} 2>/dev/null | head -1`) || '')
-    st.iosRecPid = null
-    sh(`rm -f ${q(st.iosTmp)} ${q(st.iosLog)}`)
+    const msg = sh(`cat ${q(st.iosLog)} 2>/dev/null | head -1`) || ''
+    iosKill()
+    ;[st.iosTmp, st.iosLog, st.iosMicFile, st.iosMicLog, st.iosTimes, st.iosTimes && st.iosTimes + '.tmp'].forEach((f) => { if (f) sh(`rm -f ${q(f)}`) })
+    st.iosRecPid = null; st.iosMicFile = null
     return `❌ Impossible de démarrer la vidéo iPhone${msg ? ' : ' + msg : ''}`
   }
   st.iosRec = true
-  st.iosStart = now()
-  return '🔴 Vidéo iPhone en cours…'
+  return note || (st.iosMicPid ? '🔴 Vidéo iPhone + micro en cours…' : '🔴 Vidéo iPhone en cours…')
 }
 
-// SIGTERM : ioscap finalise le .mov (jusqu'à 60 s), puis le fichier est copié dans le dossier de sortie (taille vérifiée)
+// SIGTERM à ioscap (finalise le .mov, jusqu'à 60 s), au micro et au watcher ; micrec est tué au bout de 4 s s'il reste bloqué
+function iosKill() {
+  const pids = [st.iosRecPid, st.iosMicPid, st.iosWatchPid].filter(isPid)
+  const mic = isPid(st.iosMicPid) ? st.iosMicPid : ''
+  st.iosMicPid = null; st.iosWatchPid = null
+  if (!pids.length) return
+  const L = pids.join(' ')
+  sh(`for p in ${L}; do kill -TERM $p 2>/dev/null; done; i=0
+    while [ $i -lt 300 ]; do
+      live=0; for p in ${L}; do kill -0 $p 2>/dev/null && live=1; done
+      [ $live = 0 ] && break
+      if [ $i -eq 20 ] && [ -n "${mic}" ]; then kill -9 ${mic} 2>/dev/null; fi
+      i=$((i+1)); sleep 0.2
+    done
+    for p in ${L}; do kill -0 $p 2>/dev/null && kill -9 $p 2>/dev/null; done; true`)
+}
+
 function stopIOSVideo(disconnected) {
   if (!st.iosRec) return ''
   st.iosRec = false
-  const pid = st.iosRecPid
+  iosKill()
   st.iosRecPid = null
-  if (isPid(pid)) sh(`kill -TERM ${pid} 2>/dev/null; i=0; while [ $i -lt 300 ] && kill -0 ${pid} 2>/dev/null; do i=$((i+1)); sleep 0.2; done; kill -0 ${pid} 2>/dev/null && kill -9 ${pid} 2>/dev/null; true`)
-  if (fileOk(st.iosTmp)) {
-    const r = deliverNow(st.iosTmp, st.iosFinal)
-    if (r === 'ok') { sh(`rm -f ${q(st.iosLog)}`); ding(); return disconnected ? '✅ Vidéo iPhone enregistrée (iPhone débranché)' : '✅ Vidéo iPhone enregistrée' }
-    return `⚠️ Vidéo iPhone gardée 24 h dans ${st.iosTmp} (copie impossible dans le dossier de sortie)`
+  const video = st.iosTmp, micFile = st.iosMicFile, ts = st.iosTs
+  const gotVideo = fileOk(video)
+  const logMsg = sh(`cat ${q(st.iosLog)} 2>/dev/null | head -1`) || ''
+  let msg
+  if (!gotVideo) msg = `❌ Vidéo iPhone vide${logMsg ? ' : ' + logMsg : ''}`
+  else if (micFile && fileOk(micFile)) {
+    const t = {}
+    ;(sh(`cat ${q(st.iosTimes)} 2>/dev/null`) || '').split('\n').forEach((l) => { const [k, v] = l.split(' '); if (k && Number(v) > 0) t[k] = Number(v) })
+    // décalage (s) : départ du micro moins départ du fichier vidéo (la vidéo démarre quelques secondes après le micro : valeur négative)
+    let off = (t.mic || st.iosMicStart) - (t.rec || st.iosStart)
+    if (!isFinite(off) || Math.abs(off) > 30) off = 0
+    startMerge(video, `${OUT}/iPhone_${ts}.mp4`, micFile, off, ts, { voiceOnly: true, label: 'iPhone' })
+    msg = '⏳ Ajout du son…'
+  } else {
+    // Pas de micro utilisable : la vidéo est livrée telle quelle (sans son)
+    if (micFile) sh(`rm -f ${q(micFile)}`)
+    const r = deliverNow(video, `${OUT}/iPhone_${ts}.mov`)
+    msg = r === 'ok' ? (disconnected ? '✅ Vidéo iPhone enregistrée (iPhone débranché)' : '✅ Vidéo iPhone enregistrée (sans son)') + (micFile ? '\n' + MIC_UNAVAILABLE : '')
+      : `⚠️ Vidéo iPhone gardée 24 h dans ${video} (copie impossible dans le dossier de sortie)`
+    if (r === 'ok') ding()
   }
-  const msg = sh(`cat ${q(st.iosLog)} 2>/dev/null | head -1`) || ''
-  sh(`rm -f ${q(st.iosTmp)} ${q(st.iosLog)}`)
-  return `❌ Vidéo iPhone vide${msg ? ' : ' + msg : ''}`
+  ;[st.iosMicLog, st.iosTimes, st.iosTimes && st.iosTimes + '.tmp'].forEach((f) => { if (f) sh(`rm -f ${q(f)}`) })
+  if (!/Ajout du son/.test(msg) && gotVideo) sh(`rm -f ${q(st.iosLog)}`)
+  st.iosMicFile = null
+  return msg
 }
 
 // Purge : vidéos et journaux iPhone laissés dans le cache depuis plus de 24 h
@@ -728,7 +781,7 @@ const micPop = $.NSPopUpButton.alloc.initWithFramePullsDown(rect(20, SH - 72, SW
 micPop.setTarget(ctrl); micPop.setAction('click:'); micPop.setTag(33)
 micPop.setToolTip('Micro du Mac enregistré avec les vidéos Android')
 settingsRoot.addSubview(micPop)
-mkLabel(settingsRoot, 'Ta voix est ajoutée aux vidéos Android (micro du Mac).',
+mkLabel(settingsRoot, 'Ta voix est ajoutée aux vidéos Android et iPhone (micro du Mac).',
   rect(20, 56, SW - 40, 32), { size: 11, wrap: true, color: $.NSColor.tertiaryLabelColor })
 mkButton(settingsRoot, 'Fermer', null, rect(SW - 20 - 90, 10, 90, 30), 22, null)
 
@@ -855,8 +908,8 @@ function quit(viaTerminate) {
   if (quitting) return
   quitting = true
   safe(stopAndroidVideo)
-  safe(() => mergePump(60))
   safe(stopIOSVideo)
+  safe(() => mergePump(60))
   killMirror()
   if (isPid(st.awakePid)) sh(`kill ${st.awakePid} 2>/dev/null`)
   if (isPid(st.iosViewPid)) sh(`kill ${st.iosViewPid} 2>/dev/null`)
