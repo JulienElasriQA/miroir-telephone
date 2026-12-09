@@ -22,6 +22,7 @@ Petit panneau macOS pour **afficher, capturer et filmer l'écran d'un Android et
 - **Envoi de fichiers** : un APK est installé, les autres fichiers vont dans *Téléchargements*. Le glisser-déposer sur la fenêtre du miroir fait la même chose.
 - **Partage sur le réseau local** : copie la commande `scrcpy --tcpip=IP:5555` pour qu'un collègue voie et pilote le téléphone. Le téléphone demande d'autoriser chaque nouveau poste.
 - Bouton **Miroir** sur chaque appareil : ramène la vue au premier plan, ou la rouvre si elle a été fermée, réduite ou s'est figée. Un miroir Android resté sans fenêtre est relancé automatiquement.
+- **Voix du Mac dans les vidéos Android** : pour commenter un bug à voix haute pendant que tu filmes le téléphone. Paramètres → **Son des vidéos** → menu **Micro du Mac** (Désactivé, ou l'un des micros détectés ; par défaut « Micro MacBook Pro »). Pendant la vidéo, `micrec` (petit enregistreur natif fourni avec l'app, sans perte d'échantillons) enregistre le micro en parallèle de scrcpy ; le bouton Vidéo affiche 🎙 à côté du chronomètre. À l'arrêt, **⏳ Ajout du son…** : la voix est recalée d'après le décalage mesuré entre les deux démarrages, remontée automatiquement à un volume confortable (gain mesuré, avec limiteur), puis **un seul fichier** `Android_<date>.mp4` est déposé dans le dossier de sortie (la vidéo n'est pas ré-encodée). La vidéo ne contient que ta voix, pas le son du téléphone : scrcpy 5.0.1 plante par intermittence quand il enregistre aussi l'audio du téléphone. `ffmpeg` (`brew install ffmpeg`) assemble la voix et la vidéo.
 - Captures et vidéos horodatées (`Android_2026-11-16_10-24-08.png`, `iPhone_….mov`), avec un son à l'enregistrement.
 - Chronomètre et bouton rouge pendant une vidéo ; une vidéo Android est finalisée proprement si le téléphone est débranché.
 - Dossier de sortie au choix (Bureau par défaut), mémorisé.
@@ -32,10 +33,10 @@ Petit panneau macOS pour **afficher, capturer et filmer l'écran d'un Android et
 ## Installation
 
 ```sh
-brew install scrcpy          # fournit aussi adb
+brew install scrcpy ffmpeg   # scrcpy fournit aussi adb ; ffmpeg ajoute la voix aux vidéos
 git clone https://github.com/JulienElasriQA/miroir-telephone.git
 cd miroir-telephone
-./build.sh --install         # crée ~/Applications/Miroir Téléphone.app
+./build.sh --install         # crée /Applications/Miroir Téléphone.app
 ```
 
 Ensuite, lancez **Miroir Téléphone** depuis Spotlight, le Launchpad ou le Dock.
@@ -44,6 +45,7 @@ Ensuite, lancez **Miroir Téléphone** depuis Spotlight, le Launchpad ou le Dock
 
 - **Android** : activez le débogage USB (Options pour les développeurs) et acceptez l'empreinte du Mac sur le téléphone.
 - **iPhone** : dans QuickTime, cliquez sur la flèche ˅ à côté du bouton rouge, puis choisissez l'iPhone comme caméra et micro. Depuis macOS 27, la source n'est plus sélectionnable par script.
+- **Micro (vidéos Android)** : à la première vidéo avec micro, macOS demande d'autoriser **Miroir Téléphone** à utiliser le micro. Si tu as refusé : Réglages Système → Confidentialité et sécurité → **Micro** → active « Miroir Téléphone » (la vidéo se fait sans micro tant que ce n'est pas fait).
 - macOS demande d'autoriser **Miroir Téléphone** à piloter QuickTime Player (Automatisation). Pour la capture iPhone, il faut aussi l'autoriser dans Réglages → Confidentialité → **Enregistrement de l'écran**.
 
 ## Fonctionnement
@@ -51,7 +53,7 @@ Ensuite, lancez **Miroir Téléphone** depuis Spotlight, le Launchpad ou le Dock
 L'app est un script [JXA](https://developer.apple.com/library/archive/releasenotes/InterapplicationCommunication/RN-JavaScriptForAutomation/) (`src/miroir.js`) qui construit une interface Cocoa native. `build.sh` l'emballe dans un bundle `.app` avec une icône générée par `scripts/make-icon.js`. Il n'y a ni dépendance npm ni Xcode.
 
 - Lancer sans bundle : `osascript -l JavaScript src/miroir.js`
-- Vérifier le rendu sans écran : `MIROIR_SNAPSHOT=/tmp/ui.png osascript -l JavaScript src/miroir.js`
+- Vérifier le rendu sans écran : `MIROIR_SNAPSHOT=/tmp/ui.png osascript -l JavaScript src/miroir.js`. Variante : `MIROIR_SNAPSHOT_SETTINGS=1` (fenêtre Paramètres).
 - Journaux : `~/Library/Logs/MiroirTelephone.log` (app) et `~/Library/Logs/MiroirTelephone-scrcpy.log` (scrcpy)
 
 ## Windows / Linux — ⚠️ expérimental
@@ -100,5 +102,6 @@ Le dossier [`portable/`](portable/) contient un portage en Python (customtkinter
 
 ## Limites connues
 
+- Le recalage voix / vidéo Android est mesuré à environ 0,1 s près (instants de création des fichiers par scrcpy et ffmpeg). La voix n'est pas disponible pour l'iPhone (son géré par QuickTime).
 - La vidéo iPhone passe par QuickTime, qui est sandboxé : le fichier est d'abord écrit dans `~/Movies/MiroirTelephone`, puis déplacé.
 - Un seul appareil Android est géré à la fois (le premier listé par `adb devices`).

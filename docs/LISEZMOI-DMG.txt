@@ -1,0 +1,33 @@
+MIROIR TÉLÉPHONE : installation
+================================
+
+Affiche, capture et filme l'écran d'un Android (et d'un iPhone) branché en USB.
+
+1. INSTALLER L'APPLICATION
+   Glisse « Miroir Téléphone » sur le dossier « Applications » de cette fenêtre.
+
+2. INSTALLER LES OUTILS (une seule fois)
+   Ouvre l'app Terminal et colle ces deux lignes (Homebrew : https://brew.sh si « brew » est inconnu) :
+
+     brew install scrcpy ffmpeg
+
+   scrcpy fournit aussi adb. ffmpeg sert à ajouter ta voix aux vidéos.
+
+3. PREMIER LANCEMENT (important)
+   L'app n'est pas signée par Apple : macOS la bloque au premier lancement.
+   Fais un clic droit sur « Miroir Téléphone » dans Applications, puis « Ouvrir », puis « Ouvrir » encore.
+   Si macOS affiche « endommagée » ou refuse toujours, colle dans Terminal :
+
+     xattr -dr com.apple.quarantine "/Applications/Miroir Téléphone.app"
+
+4. AUTORISATIONS
+   - Micro : accepte la demande à la première vidéo avec voix.
+   - Automatisation (QuickTime) et Enregistrement de l'écran : seulement pour l'iPhone.
+
+5. ANDROID
+   Active « Options pour les développeurs » puis « Débogage USB » sur le téléphone,
+   branche-le en USB et accepte l'empreinte du Mac sur l'écran du téléphone.
+
+6. VOIX DES VIDÉOS
+   Réglages Système → Son → Entrée : monte le volume du micro (70 à 80 %) pour une voix claire.
+   L'app amplifie aussi la voix automatiquement.
