@@ -1,12 +1,11 @@
 // Miroir Téléphone : panneau macOS pour afficher, capturer et filmer un Android (scrcpy)
-// et un iPhone (QuickTime) branchés en USB. Écrit en JXA (JavaScript for Automation) + Cocoa.
+// et un iPhone (ioscap, capture native) branchés en USB. Écrit en JXA (JavaScript for Automation) + Cocoa.
 ObjC.import('Cocoa')
 ObjC.import('CoreGraphics')
 ObjC.import('Foundation')
 
 const sys = Application.currentApplication()
 sys.includeStandardAdditions = true
-const qt = Application('QuickTime Player')
 
 const HOME = ObjC.unwrap($.NSHomeDirectory())
 const RES = ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('MIROIR_RES')) || null
@@ -59,7 +58,8 @@ const st = {
   hasScrcpy: !!sh('command -v scrcpy'), hasAdb: !!sh('command -v adb'),
   serial: null, androidUnauth: false, mirrorPid: null, mirrorStart: 0, mirrorRetries: 0, recPid: null, recFile: null, finalFile: null, recStart: 0,
   micPid: null, micFile: null, micStart: 0, micName: null, micLost: false, micLog: null, recTimes: null, watchPid: null, merges: [],
-  ios: false, iosDoc: null, iosName: null, iosRec: false, iosStart: 0,
+  awakePid: null,
+  ios: false, iosViewPid: null, iosRec: false, iosRecPid: null, iosTmp: null, iosFinal: null, iosLog: null, iosStart: 0,
 }
 
 // ---------- Android ----------
@@ -299,7 +299,7 @@ ${micWatchdog(APP_PID)}`)
   if (hasMic) st.recTimes = `${MIC_DIR}/temps_${ts}.txt`
   // --no-audio : scrcpy 5.0.1 plante (SIGSEGV dans sc_recorder_audio_packet_sink_open) de façon intermittente quand il enregistre
   // aussi l'audio du téléphone. La voix vient du micro du Mac (micrec), fusionnée après coup.
-  cmds.push(`scrcpy -s ${q(st.serial)} ${QUALITY[quality].args} --no-audio --no-playback --no-window --record ${q(st.recFile)} >/dev/null 2>&1 & echo $!`)
+  cmds.push(`scrcpy -s ${q(st.serial)} ${QUALITY[quality].args} --stay-awake --no-audio --no-playback --no-window --record ${q(st.recFile)} >/dev/null 2>&1 & echo $!`)
   if (hasMic) cmds.push(`perl -MTime::HiRes=time -e ${q(WATCH_PL)} ${q(st.recFile)} ${q(st.micFile)} ${q(st.recTimes)} >/dev/null 2>&1 & echo $!`)
   st.micStart = now()
   const pids = (sh(cmds.join('\n')) || '').split('\n').map((l) => l.trim()).filter(isPid)
@@ -464,93 +464,92 @@ function purgeOldMic() {
     [ -d ${D} ] && [ ! -L ${D} ] && find ${D} -mindepth 1 -maxdepth 1 -type f -name 'micro_*.m4a' -mmin +10080 -delete; true`)
 }
 
-// ---------- iPhone ----------
+// ---------- iPhone (ioscap : capture native de l'écran, sans QuickTime) ----------
+// L'iPhone est sélectionné automatiquement (appareil d'écran exposé par macOS) : plus de choix manuel dans QuickTime, plus de
+// fenêtre QuickTime qui se rouvre. Trois usages : aperçu en direct (processus « view »), capture (« shot »), vidéo (« record »).
+const IOSCAP = RES && fileOk(RES + '/ioscap') && sh(`[ -x ${q(RES + '/ioscap')} ] && echo 1`) ? RES + '/ioscap' : null
+const IOS_DIR = HOME + '/Library/Caches/MiroirTelephone/ios'
+const IOS_MISSING = '❌ Outil iPhone introuvable : relance ./build.sh (ioscap)'
+const iosErr = (code) => ({
+  '2': '❌ Aucun iPhone détecté : déverrouille-le et touche « Faire confiance à cet ordinateur »',
+  '3': '❌ Autorise « Miroir Téléphone » dans Réglages Système → Confidentialité et sécurité → Caméra',
+  '6': '❌ iPhone débranché',
+  '7': '❌ Aucune image reçue : déverrouille l’iPhone et garde l’écran allumé',
+}[String(code)] || '❌ Échec iPhone (code ' + code + ')')
+
 function detectIOS() {
   st.ios = /iPhone|iPad/.test(sh('ioreg -p IOUSB -w0') || '')
 }
 
-function iosDocAlive() {
-  try { return !!st.iosDoc && st.iosDoc.exists() } catch (e) { return false }
+// Lance ioscap et rend son code de sortie (0 si ok). Arrêt forcé après sec secondes.
+function iosRun(args, sec) {
+  if (!IOSCAP) return 'missing'
+  return sh(`${tmo(sec, `${q(IOSCAP)} ${args}`)} >/dev/null 2>&1; echo $?`)
 }
 
-// Ouvre un enregistrement QuickTime. La source se choisit à la main dans QuickTime : depuis macOS 27,
-// les noms des caméras ne sont plus exposés aux scripts, la sélection automatique est impossible.
+// Aperçu en direct : un processus « view ». Fermer sa fenêtre l'arrête ; il ne se relance que sur demande (bouton Miroir) ou au branchement.
 function openIOS() {
-  if (!st.ios || iosDocAlive()) return
-  try {
-    qt.activate()
-    st.iosDoc = qt.newMovieRecording()
-    delay(1)
-    st.iosName = st.iosDoc.name()
-  } catch (e) {
-    st.iosDoc = null
-  }
+  if (!st.ios || !IOSCAP || alive(st.iosViewPid)) return
+  st.iosViewPid = sh(`${q(IOSCAP)} view >/dev/null 2>&1 & echo $!`)
 }
 
 function showIOS() {
-  if (iosDocAlive()) qt.activate()
-  else { st.iosRec = false; openIOS() }
+  if (alive(st.iosViewPid)) activatePid(st.iosViewPid)
+  else openIOS()
 }
 
 function iosCapture() {
+  if (!IOSCAP) return IOS_MISSING
   const f = `${OUT}/iPhone_${stamp()}.png`
-  let winId = null
-  try { winId = qt.windows.whose({ name: st.iosName })[0].id() } catch (e) {}
-  if (winId) sh(`screencapture -o -x -l ${winId} ${q(f)}`)
-  if (fileOk(f)) { ding(); return '✅ Capture iPhone enregistrée' }
+  const rc = iosRun(`shot ${q(f)}`, 25)
+  if (rc === '0' && fileOk(f)) { ding(); return '✅ Capture iPhone enregistrée' }
   sh(`rm -f ${q(f)}`)
-  return '❌ Échec de la capture iPhone : autorise « Miroir Téléphone » dans Réglages → Confidentialité → Enregistrement de l’écran'
+  return iosErr(rc)
 }
 
 function iosVideoToggle() {
   if (st.iosRec) return stopIOSVideo()
-  try {
-    st.iosDoc.start()
-    st.iosRec = true
-    st.iosStart = now()
-    return '🔴 Vidéo iPhone en cours…'
-  } catch (e) {
-    return '❌ Impossible de démarrer la vidéo iPhone'
+  if (!IOSCAP) return IOS_MISSING
+  if (!safeDir(IOS_DIR)) return '❌ Impossible de préparer le dossier de cache iPhone'
+  const ts = stamp()
+  st.iosTmp = `${IOS_DIR}/iPhone_${ts}.mov`
+  st.iosFinal = `${OUT}/iPhone_${ts}.mov`
+  st.iosLog = `${IOS_DIR}/iPhone_${ts}.log`
+  st.iosRecPid = sh(`umask 077; ${q(IOSCAP)} record ${q(st.iosTmp)} 10800 >/dev/null 2>${q(st.iosLog)} & echo $!`)
+  // L'enregistrement démarre en moins de 2 s ; s'il s'arrête aussitôt (iPhone verrouillé, autorisation refusée), on le dit
+  delay(2)
+  if (!isPid(st.iosRecPid) || !alive(st.iosRecPid)) {
+    const msg = (sh(`cat ${q(st.iosLog)} 2>/dev/null | head -1`) || '')
+    st.iosRecPid = null
+    sh(`rm -f ${q(st.iosTmp)} ${q(st.iosLog)}`)
+    return `❌ Impossible de démarrer la vidéo iPhone${msg ? ' : ' + msg : ''}`
   }
+  st.iosRec = true
+  st.iosStart = now()
+  return '🔴 Vidéo iPhone en cours…'
 }
 
-// À l'arrêt, QuickTime ouvre l'enregistrement dans un nouveau document. QuickTime est sandboxé : il ne peut
-// écrire que dans ~/Movies quand c'est un script qui donne le chemin. On y enregistre puis on déplace.
-function stopIOSVideo() {
+// SIGTERM : ioscap finalise le .mov (jusqu'à 60 s), puis le fichier est copié dans le dossier de sortie (taille vérifiée)
+function stopIOSVideo(disconnected) {
   if (!st.iosRec) return ''
   st.iosRec = false
-  const name = `iPhone_${stamp()}.mov`
-  const tmpDir = HOME + '/Movies/MiroirTelephone'
-  const f = `${OUT}/${name}`
-  const tmp = `${tmpDir}/${name}`
-  sh(`mkdir -p ${q(tmpDir)}`)
-  try {
-    st.iosDoc.stop()
-    // Attendre la fin de la « Finalisation de l'enregistrement » : le film apparaît avec une durée connue
-    let movie = null
-    for (let i = 0; i < 120 && !movie; i++) {
-      delay(0.5)
-      movie = qt.documents().find((d) => d.name() !== st.iosName && d.duration() > 0) || null
-    }
-    if (movie) {
-      movie.save({ in: Path(tmp) })
-      // Selon le cas QuickTime écrit un .mov simple ou un paquet .qtpxcomposition contenant le .mov
-      for (let i = 0; i < 120; i++) {
-        delay(0.5)
-        // On ne déplace qu'une fois la taille stable (écriture terminée)
-        const done = sh(`if [ -f ${q(tmp)} ]; then src=${q(tmp)}
-          else src=$(find ${q(tmp + '.qtpxcomposition')} -name '*.mov' 2>/dev/null | head -1); fi
-          [ -n "$src" ] || exit 0
-          s1=$(stat -f%z "$src"); sleep 1; s2=$(stat -f%z "$src")
-          [ "$s1" -gt 0 ] && [ "$s1" = "$s2" ] && mv "$src" ${q(f)} && rm -rf ${q(tmp + '.qtpxcomposition')} && echo ok`)
-        if (done === 'ok') break
-      }
-      movie.close({ saving: 'no' })
-    }
-  } catch (e) {}
-  openIOS() // l'enregistreur peut avoir été remplacé par le film : on le rouvre si besoin
-  if (fileOk(f)) { ding(); return '✅ Vidéo iPhone enregistrée' }
-  return '⚠️ Vidéo iPhone : enregistre-la à la main dans QuickTime (⌘S)'
+  const pid = st.iosRecPid
+  st.iosRecPid = null
+  if (isPid(pid)) sh(`kill -TERM ${pid} 2>/dev/null; i=0; while [ $i -lt 300 ] && kill -0 ${pid} 2>/dev/null; do i=$((i+1)); sleep 0.2; done; kill -0 ${pid} 2>/dev/null && kill -9 ${pid} 2>/dev/null; true`)
+  if (fileOk(st.iosTmp)) {
+    const r = deliverNow(st.iosTmp, st.iosFinal)
+    if (r === 'ok') { sh(`rm -f ${q(st.iosLog)}`); ding(); return disconnected ? '✅ Vidéo iPhone enregistrée (iPhone débranché)' : '✅ Vidéo iPhone enregistrée' }
+    return `⚠️ Vidéo iPhone gardée 24 h dans ${st.iosTmp} (copie impossible dans le dossier de sortie)`
+  }
+  const msg = sh(`cat ${q(st.iosLog)} 2>/dev/null | head -1`) || ''
+  sh(`rm -f ${q(st.iosTmp)} ${q(st.iosLog)}`)
+  return `❌ Vidéo iPhone vide${msg ? ' : ' + msg : ''}`
+}
+
+// Purge : vidéos et journaux iPhone laissés dans le cache depuis plus de 24 h
+function purgeOldIos() {
+  if (IOS_DIR !== HOME + '/Library/Caches/MiroirTelephone/ios' || !/^\/Users\/[^/]+\/Library\/Caches\/MiroirTelephone\/ios$/.test(IOS_DIR)) return
+  sh(`[ -d ${q(IOS_DIR)} ] && [ ! -L ${q(IOS_DIR)} ] && find ${q(IOS_DIR)} -mindepth 1 -maxdepth 1 -type f -mmin +1440 -delete; true`)
 }
 
 // ---------- Interface ----------
@@ -783,7 +782,7 @@ function render() {
   AT.pop.setEnabled(!st.recPid)
 
   if (st.ios && st.iosRec) paintDevice(I, 'red', 'Enregistrement en cours', true, true, st.iosStart)
-  else if (st.ios) paintDevice(I, 'green', 'Connecté · via QuickTime', true, false)
+  else if (st.ios) paintDevice(I, 'green', 'Connecté', true, false)
   else paintDevice(I, 'gray', 'Non branché', false, false)
 
   folderBtn.setTitle(`Dossier : ${outLabel()}`)
@@ -794,8 +793,16 @@ function render() {
 
 function hint() {
   if (!st.serial && !st.ios) setStatus('Branche un Android (débogage USB activé) ou un iPhone : il est détecté automatiquement.')
-  else if (st.ios) setStatus('iPhone : dans QuickTime, flèche ˅ à côté du bouton rouge → choisis l’iPhone (caméra et micro).')
+  else if (st.ios) setStatus('iPhone détecté. Déverrouille-le : l’aperçu, la capture et la vidéo marchent sans réglage.')
   else setStatus(`Prêt. Fichiers enregistrés dans « ${outLabel()} ».`)
+}
+
+// Veille du Mac : empêchée (écran et système) tant qu'un téléphone est branché, pour que le miroir, la capture et les vidéos ne soient pas
+// coupés. caffeinate s'arrête de lui-même avec l'app (-w) et dès que plus aucun téléphone n'est branché.
+function updateAwake() {
+  const want = !!(st.serial || st.ios)
+  if (want && !alive(st.awakePid)) st.awakePid = sh(`caffeinate -d -i -w ${APP_PID} >/dev/null 2>&1 & echo $!`)
+  else if (!want && st.awakePid) { sh(`kill ${st.awakePid} 2>/dev/null`); st.awakePid = null }
 }
 
 // Détection automatique : un appareil qui vient d'être branché ouvre son miroir
@@ -805,6 +812,7 @@ function poll(first) {
   // Mode sans fil mémorisé : on retente la connexion toutes les ~15 s tant que le téléphone n'est pas vu
   if (st.wifi && st.serial !== st.wifi && polls++ % 5 === 0) sh(tmo(3, `adb connect ${q(st.wifi)}`))
   detectAndroid(); detectIOS()
+  updateAwake()
   const newAndroid = st.serial && st.serial !== had.serial
   const newIOS = st.ios && !had.ios
   if (newAndroid) openAndroid()
@@ -823,6 +831,7 @@ function onTick() {
     st.micPid = null; st.micLost = true
     setStatus(MIC_UNAVAILABLE)
   }
+  if (st.iosRec && !alive(st.iosRecPid)) setStatus(stopIOSVideo(true))
   if (st.merges.length) mergePoll()
   if (ticks % 3 === 0) { poll(false); watchMirror() }
   else if (st.recPid || st.iosRec) render()
@@ -849,7 +858,8 @@ function quit(viaTerminate) {
   safe(() => mergePump(60))
   safe(stopIOSVideo)
   killMirror()
-  try { if (iosDocAlive()) st.iosDoc.close({ saving: 'no' }) } catch (e) {}
+  if (isPid(st.awakePid)) sh(`kill ${st.awakePid} 2>/dev/null`)
+  if (isPid(st.iosViewPid)) sh(`kill ${st.iosViewPid} 2>/dev/null`)
   if (viaTerminate === true) return
   try { $.NSApp.terminate(null) } catch (e) { console.log('Erreur : ' + e); ObjC.import('stdlib'); $.exit(0) }
 }
@@ -859,14 +869,11 @@ function onClick(tag) {
   switch (tag) {
     case 1: setStatus(androidCapture()); break
     case 2: setStatus(androidVideoToggle()); break
-    case 3:
-    case 4:
-      // Fenêtre QuickTime fermée entre-temps : on la rouvre
-      if (!iosDocAlive()) { st.iosRec = false; openIOS(); delay(1) }
-      setStatus(tag === 3 ? iosCapture() : iosVideoToggle()); break
+    case 3: setStatus('📷 …'); setStatus(iosCapture()); break
+    case 4: setStatus(iosVideoToggle()); break
     case 7: sh(`open ${q(OUT)}`); hint(); break
     case 8: setStatus(showAndroid()); break
-    case 9: showIOS(); setStatus('🍏 Miroir iPhone (QuickTime) au premier plan'); break
+    case 9: showIOS(); setStatus('🍏 Miroir iPhone au premier plan'); break
     case 10: chooseFolder(); break
     case 12: setStatus(setQuality(Number(AT.pop.indexOfSelectedItem))); break
     case 13: setStatus('📶 …'); setStatus(wirelessToggle()); break
@@ -938,6 +945,7 @@ if (snap) {
   $.exit(0)
 }
 purgeOldMic()
+purgeOldIos()
 poll(true)
 $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(1, ctrl, 'tick:', $(), true)
 app.run

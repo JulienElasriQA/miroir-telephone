@@ -33,6 +33,18 @@ else
   echo "  (swiftc absent : le micro utilisera ffmpeg, avec micro-coupures possibles)"
 fi
 rm -f "$BUILD/micrec-arm64" "$BUILD/micrec-x86_64"
+
+echo "→ Capture iPhone (ioscap)"
+IC="$APP/Contents/Resources/ioscap"
+if swiftc -O -target arm64-apple-macos14.0 "$ROOT/src/ioscap.swift" -o "$BUILD/ioscap-arm64" 2>/dev/null \
+   && swiftc -O -target x86_64-apple-macos14.0 "$ROOT/src/ioscap.swift" -o "$BUILD/ioscap-x86_64" 2>/dev/null; then
+  lipo -create "$BUILD/ioscap-arm64" "$BUILD/ioscap-x86_64" -output "$IC"
+elif swiftc -O "$ROOT/src/ioscap.swift" -o "$IC" 2>/dev/null; then
+  echo "  (binaire ioscap pour ce Mac seulement)"
+else
+  echo "  ✗ swiftc absent ou erreur : la capture iPhone sera indisponible" >&2
+fi
+rm -f "$BUILD/ioscap-arm64" "$BUILD/ioscap-x86_64"
 cat >"$APP/Contents/MacOS/miroir" <<'EOF'
 #!/bin/zsh
 # Lance le panneau JXA. exec garde le PID : le Dock et le menu affichent bien l'app.
@@ -59,7 +71,7 @@ cat >"$APP/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Miroir Téléphone pilote QuickTime Player pour afficher et filmer l’iPhone.</string>
+  <key>NSCameraUsageDescription</key><string>Miroir Téléphone affiche, capture et filme l’écran de l’iPhone branché en USB.</string>
   <key>NSMicrophoneUsageDescription</key><string>Miroir Téléphone enregistre ta voix pour commenter les vidéos Android.</string>
 </dict>
 </plist>

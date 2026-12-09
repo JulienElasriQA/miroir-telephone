@@ -8,9 +8,9 @@ Petit panneau macOS pour **afficher, capturer et filmer l'écran d'un Android et
 
 | | Android | iPhone |
 |---|---|---|
-| Miroir | [scrcpy](https://github.com/Genymobile/scrcpy) | QuickTime Player |
-| Capture (PNG) | `adb screencap` | capture de la fenêtre QuickTime |
-| Vidéo | `scrcpy --record` (MP4) | enregistrement QuickTime (MOV) |
+| Miroir | [scrcpy](https://github.com/Genymobile/scrcpy) | `ioscap` (capture native macOS, sans QuickTime) |
+| Capture (PNG) | `adb screencap` | `ioscap shot` |
+| Vidéo | `scrcpy --record` (MP4) | `ioscap record` (MOV, image + son de l'iPhone) |
 
 ## Fonctionnalités
 
@@ -44,9 +44,9 @@ Ensuite, lancez **Miroir Téléphone** depuis Spotlight, le Launchpad ou le Dock
 ### Premier lancement
 
 - **Android** : activez le débogage USB (Options pour les développeurs) et acceptez l'empreinte du Mac sur le téléphone.
-- **iPhone** : dans QuickTime, cliquez sur la flèche ˅ à côté du bouton rouge, puis choisissez l'iPhone comme caméra et micro. Depuis macOS 27, la source n'est plus sélectionnable par script.
+- **iPhone** : déverrouille-le, touche « Faire confiance à cet ordinateur » et garde l'écran allumé. Il est détecté et sélectionné automatiquement, sans réglage. Au premier usage, macOS demande d'autoriser **Miroir Téléphone** à utiliser la **Caméra** (Réglages Système → Confidentialité et sécurité → Caméra). Un iPhone verrouillé n'envoie aucune image : mets **Verrouillage automatique = Jamais** (Réglages → Luminosité et affichage) pendant tes sessions.
 - **Micro (vidéos Android)** : à la première vidéo avec micro, macOS demande d'autoriser **Miroir Téléphone** à utiliser le micro. Si tu as refusé : Réglages Système → Confidentialité et sécurité → **Micro** → active « Miroir Téléphone » (la vidéo se fait sans micro tant que ce n'est pas fait).
-- macOS demande d'autoriser **Miroir Téléphone** à piloter QuickTime Player (Automatisation). Pour la capture iPhone, il faut aussi l'autoriser dans Réglages → Confidentialité → **Enregistrement de l'écran**.
+- Le Mac ne se met pas en veille (écran et système) tant qu'un téléphone est branché ; l'écran Android reste allumé pendant le miroir et les vidéos (branché en USB).
 
 ## Fonctionnement
 
@@ -102,6 +102,6 @@ Le dossier [`portable/`](portable/) contient un portage en Python (customtkinter
 
 ## Limites connues
 
-- Le recalage voix / vidéo Android est mesuré à environ 0,1 s près (instants de création des fichiers par scrcpy et ffmpeg). La voix n'est pas disponible pour l'iPhone (son géré par QuickTime).
-- La vidéo iPhone passe par QuickTime, qui est sandboxé : le fichier est d'abord écrit dans `~/Movies/MiroirTelephone`, puis déplacé.
+- Le recalage voix / vidéo Android est mesuré à environ 0,1 s près (instants de création des fichiers par scrcpy et `micrec`). Pour l'iPhone, le son de la vidéo est celui de l'iPhone, sans voix du Mac.
+- La vidéo iPhone est écrite d'abord dans `~/Library/Caches/MiroirTelephone/ios/` (sans perte), puis copiée dans le dossier de sortie. Le démarrage de la capture iPhone prend quelques secondes.
 - Un seul appareil Android est géré à la fois (le premier listé par `adb devices`).
